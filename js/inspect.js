@@ -85,28 +85,31 @@ void main() {
   vec2 ouv = vec2(1.0 - puv.x, puv.y);
   vec3 page = gl_FrontFacing ? texture2D(frontMap, puv).rgb : texture2D(backMap, puv).rgb;
   vec3 other = gl_FrontFacing ? texture2D(backMap, ouv).rgb : texture2D(frontMap, ouv).rgb;
-  vec3 col = mix(page, page * mix(vec3(1.0), other, 0.12), 1.0);
-  // subtle paper cut-edge shading & spine gutter depth so every leaf separates crisply even under direct light
+  vec3 col = mix(page, page * mix(vec3(1.0), other, 0.08), 1.0);
+  // subtle paper cut-edge micro-shading & spine gutter depth so every leaf separates cleanly
   vec2 edge = min(vUv, 1.0 - vUv);
-  float cutRim = exp(-min(edge.x, edge.y) * 55.0);
-  float rim = exp(-min(edge.x, edge.y) * 18.0);
-  vec3 base = col * tint * mix(vec3(1.0), vec3(0.95, 0.92, 0.86), rim * 0.5) * (1.0 - 0.06 * cutRim);
+  float cutRim = exp(-min(edge.x, edge.y) * 52.0);
+  float rim = exp(-min(edge.x, edge.y) * 16.0);
+  vec3 base = col * tint * mix(vec3(1.0), vec3(0.95, 0.92, 0.87), rim * 0.48) * (1.0 - 0.065 * cutRim);
   if (dusk > 0.01) base = mix(base, darkPage(col), dusk);
 
   vec2 gate;
   vec3 glint;
   vec3 E = roomLightAt(vP, N, N, V, rough, gate, glint);
-  // warm translucent light shining through lifted floating sheets
-  vec2 gateB;
-  vec3 glintB;
-  vec3 Eb = roomLightAt(vP, -N, -N, V, 0.92, gateB, glintB);
-  E += Eb * transmit * (1.0 - 0.85 * dusk);
+  // Backlight transmission only lifts shaded backs of thin floating leaves (never blows out sunlit faces or solid stacks)
+  if (transmit > 0.001) {
+    vec2 gateB;
+    vec3 glintB;
+    vec3 Eb = roomLightAt(vP, -N, -N, V, 0.92, gateB, glintB);
+    float frontLit = clamp(max(E.r, max(E.g, E.b)), 0.0, 0.9);
+    E += Eb * transmit * (1.0 - frontLit * 0.72) * (1.0 - 0.85 * dusk);
+  }
+  E = folioAdapt(E);
 
-  float gutter = mix(0.58, 1.0, smoothstep(0.0, 0.25, vUv.x));
-  float pocket = mix(mix(0.74, 1.0, smoothstep(0.0, 0.45, vUv.x)), 1.0, clamp(fanOpen, 0.0, 1.0));
-  // gentle depth gradient across each floating page so stacked sunlit leaves read distinctly
-  float depthTone = mix(0.93, 1.0, smoothstep(0.0, 0.85, vUv.x));
-  vec3 c = base * E * gutter * pocket * depthTone + 0.014 * glint;
+  float gutter = mix(0.62, 1.0, smoothstep(0.0, 0.24, vUv.x));
+  float pocket = mix(mix(0.76, 1.0, smoothstep(0.0, 0.42, vUv.x)), 1.0, clamp(fanOpen, 0.0, 1.0));
+  float depthTone = mix(0.92, 1.0, smoothstep(0.0, 0.88, vUv.x));
+  vec3 c = base * E * gutter * pocket * depthTone + 0.01 * glint;
   gl_FragColor = vec4(folioOut(c), 1.0);
 }`;
 
@@ -232,7 +235,7 @@ function makeLeafGeometry() {
   return g;
 }
 
-function makeFloatLeafMaterial(frontMap, backMap, paper, gates) {
+function makeFloatLeafMaterial(frontMap, backMap, paper, gates, { solid = false } = {}) {
   const u = {
     ...roomLight,
     ...gates,
@@ -240,7 +243,7 @@ function makeFloatLeafMaterial(frontMap, backMap, paper, gates) {
     backMap: { value: backMap },
     tint: { value: paper.tint.clone() },
     rough: { value: clamp(paper.roughness || 0.86, 0.25, 0.96) },
-    transmit: { value: clamp((paper.transmit || 0.34) * 0.55, 0.08, 0.42) },
+    transmit: { value: solid ? 0 : clamp((paper.transmit || 0.34) * 0.22, 0.03, 0.14) },
     fanOpen: { value: 0 },
     dusk: { value: 0 },
   };
@@ -248,7 +251,10 @@ function makeFloatLeafMaterial(frontMap, backMap, paper, gates) {
     uniforms: u,
     vertexShader: LEAF_VERT,
     fragmentShader: LEAF_FRAG,
-    side: THREE.DoubleSide,
+    side: solid ? THREE.FrontSide : THREE.DoubleSide,
+    polygonOffset: solid,
+    polygonOffsetFactor: solid ? -1 : 0,
+    polygonOffsetUnits: solid ? -1 : 0,
   });
 }
 
@@ -523,9 +529,9 @@ export class Inspect {
     const gilt = paper.skin?.[3];
     const tone = gilt ? '#212b52' : entry.meta.pageTone || '#' + paper.tint.getHexString();
 
-    // Two distinct fallback page textures (crisp title-like and dense body-like lines)
-    const fallbackA = canvasTexture(standInPage(d.Wp / d.Hp, { tone, lines: !gilt }), { aniso: this.app.maxAniso });
-    const fallbackB = canvasTexture(standInPage(d.Wp / d.Hp, { tone, lines: !gilt }), { aniso: this.app.maxAniso });
+    // Pure-white ground on fallback stand-in pages so multiplying by paper.tint matches real PDF pages 1:1
+    const fallbackA = canvasTexture(standInPage(d.Wp / d.Hp, { tone: gilt ? '#212b52' : '#ffffff', lines: !gilt }), { aniso: this.app.maxAniso });
+    const fallbackB = canvasTexture(standInPage(d.Wp / d.Hp, { tone: gilt ? '#212b52' : '#ffffff', lines: !gilt }), { aniso: this.app.maxAniso });
     this.fallbackTex = [fallbackA, fallbackB];
     this.previewTex = [];
 
@@ -564,35 +570,49 @@ export class Inspect {
     spineFrame.add(spine.mesh);
     if (spine.band) spineFrame.add(spine.band.mesh);
 
-    // 4. Solid closed page block (shown when shut so edges are pixel-identical to shelf book)
+    // 4. Solid closed page block (always shown while shut — never splits accidentally during 360° spins!)
     const closedBlock = new THREE.Mesh(blockGeometry(d), mats.edge);
     spineFrame.add(closedBlock);
 
-    // 5. Split front & back page stacks (shown when floating open, with cushioned air gap from covers)
+    // 5. Full-thickness split front & back page stacks (0..0.49 and 0.51..1.00 — zero missing middle stripe!)
+    // Inner paper faces sit strictly recessed inside the rounded fore-edge & spine (x = Wp/2 - rd, inset 0.08 cm)
+    // so they never poke past the fore-edge or head/tail at any 360° angle.
+    const faceW = Math.max(1, d.Wp - 0.14);
+    const faceH = Math.max(1, d.Hp - 0.08);
+    const faceX = d.Wp / 2 - d.rd;
+
     const backHalfPivot = new THREE.Group();
     backHalfPivot.position.set(0, 0, 0);
     spineFrame.add(backHalfPivot);
-    const backStack = new THREE.Mesh(halfBlockGeometry(d, 0, 0.34, 0), mats.edge);
-    const backFaceMat = makeFloatLeafMaterial(fallbackA, fallbackB, paper, this.gates);
-    const backFaceGeo = new THREE.PlaneGeometry(d.Wp - 0.04, d.Hp - 0.04);
+    const backStack = new THREE.Mesh(halfBlockGeometry(d, 0, 0.49, 0), mats.edge);
+    const backFaceMat = makeFloatLeafMaterial(fallbackA, fallbackB, paper, this.gates, { solid: true });
+    const backFaceGeo = new THREE.PlaneGeometry(faceW, faceH);
     const backFace = new THREE.Mesh(backFaceGeo, backFaceMat);
-    backFace.position.set(d.Wp / 2 - d.rd * 0.4, 0, 0.34 * d.tp + 0.008);
-    backHalfPivot.add(backStack, backFace);
+    backFace.position.set(faceX, 0, 0.49 * d.tp + 0.006);
+    const outerFaceMat = makeFloatLeafMaterial(fallbackB, fallbackA, paper, this.gates, { solid: true });
+    const backOuterGeo = new THREE.PlaneGeometry(faceW, faceH);
+    const backOuterFace = new THREE.Mesh(backOuterGeo, outerFaceMat);
+    backOuterFace.position.set(d.Wp / 2, 0, -0.004);
+    backOuterFace.rotation.y = Math.PI;
+    backHalfPivot.add(backStack, backFace, backOuterFace);
     backHalfPivot.visible = false;
 
     const frontHalfPivot = new THREE.Group();
     frontHalfPivot.position.set(0, 0, d.tp / 2); // relative to frontBoardPivot → z = tp
     frontBoardPivot.add(frontHalfPivot);
-    const frontStack = new THREE.Mesh(halfBlockGeometry(d, 0.66, 1.0, d.tp), mats.edge);
-    const frontFaceMat = makeFloatLeafMaterial(fallbackB, fallbackA, paper, this.gates);
-    const frontFaceGeo = new THREE.PlaneGeometry(d.Wp - 0.04, d.Hp - 0.04);
+    const frontStack = new THREE.Mesh(halfBlockGeometry(d, 0.51, 1.0, d.tp), mats.edge);
+    const frontFaceMat = makeFloatLeafMaterial(fallbackB, fallbackA, paper, this.gates, { solid: true });
+    const frontFaceGeo = new THREE.PlaneGeometry(faceW, faceH);
     const frontFace = new THREE.Mesh(frontFaceGeo, frontFaceMat);
-    frontFace.position.set(d.Wp / 2 - d.rd * 0.4, 0, -0.34 * d.tp - 0.008);
+    frontFace.position.set(faceX, 0, -0.49 * d.tp - 0.006);
     frontFace.rotation.y = Math.PI;
-    frontHalfPivot.add(frontStack, frontFace);
+    const frontOuterGeo = new THREE.PlaneGeometry(faceW, faceH);
+    const frontOuterFace = new THREE.Mesh(frontOuterGeo, outerFaceMat);
+    frontOuterFace.position.set(d.Wp / 2, 0, 0.004);
+    frontHalfPivot.add(frontStack, frontFace, frontOuterFace);
     frontHalfPivot.visible = false;
 
-    // 6. 14 curved, individually breathing & billowing interior leaves floating between the stacks
+    // 6. 14 curved, individually breathing & billowing interior leaves emerging smoothly from the center seam
     const leavesGroup = new THREE.Group();
     leavesGroup.position.set(0, 0, d.tp / 2);
     spineFrame.add(leavesGroup);
@@ -633,10 +653,13 @@ export class Inspect {
       backStack,
       backFace,
       backFaceMat,
+      backOuterFace,
       frontHalfPivot,
       frontStack,
       frontFace,
       frontFaceMat,
+      frontOuterFace,
+      outerFaceMat,
       leavesGroup,
       leaves,
       flagHolder,
@@ -661,11 +684,15 @@ export class Inspect {
       rig.spine.hurt = rig.hurt = hurt;
       rig.spine.key = '';
     }
-    const mats = [rig.backFaceMat, rig.frontFaceMat, ...rig.leaves.map((l) => l.mat)];
-    for (const m of mats) {
+    for (const m of [rig.backFaceMat, rig.frontFaceMat, rig.outerFaceMat]) {
       m.uniforms.tint.value.copy(paper.tint);
       m.uniforms.rough.value = clamp(paper.roughness || 0.86, 0.25, 0.96);
-      m.uniforms.transmit.value = clamp((paper.transmit || 0.34) * 0.55, 0.08, 0.42);
+      m.uniforms.transmit.value = 0;
+    }
+    for (const l of rig.leaves) {
+      l.mat.uniforms.tint.value.copy(paper.tint);
+      l.mat.uniforms.rough.value = clamp(paper.roughness || 0.86, 0.25, 0.96);
+      l.mat.uniforms.transmit.value = clamp((paper.transmit || 0.34) * 0.22, 0.03, 0.14);
     }
     this.app.invalidate();
   }
@@ -739,9 +766,12 @@ export class Inspect {
       r.backStack.geometry.dispose();
       r.backFace.geometry.dispose();
       r.backFaceMat.dispose();
+      r.backOuterFace.geometry.dispose();
       r.frontStack.geometry.dispose();
       r.frontFace.geometry.dispose();
       r.frontFaceMat.dispose();
+      r.frontOuterFace.geometry.dispose();
+      r.outerFaceMat.dispose();
       for (const l of r.leaves) {
         l.geo.dispose();
         l.mat.dispose();
@@ -762,82 +792,102 @@ export class Inspect {
     if (!rig || !d) return;
 
     const open = clamp(this.open, 0, 1);
+    const parted = open > 0.015;
+
+    // While shut, keep the book 100% solid and watertight during 360° spins (never split or expose mid-block seams!)
+    if (!parted) {
+      rig.hingePivot.rotation.y = 0;
+      rig.frontBoardPivot.rotation.y = 0;
+      rig.spine.update(Math.PI, 0);
+      rig.closedBlock.visible = true;
+      rig.backHalfPivot.visible = false;
+      rig.frontHalfPivot.visible = false;
+      rig.leavesGroup.visible = false;
+      if (rig.flagHolder) rig.flagHolder.visible = true;
+      return;
+    }
+
     const eased = easeInOutCubic(open);
-    const floatAmt = smoothstep(0.03, 0.35, open);
+    const floatAmt = smoothstep(0.06, 0.42, open);
     const dusk = this.app.lighting.store.dark ? smoothstep(0.12, 0.55, open) : 0;
 
-    // Gentle tactile breathing & drag-lift crack even when shut (Stripe Press tactile weight)
-    const liveBreath = this.phase === 'inspecting' ? 1 : 0;
-    const crack = liveBreath * (0.014 * (0.5 + 0.5 * Math.sin(t * 1.35)) + 0.048 * this.dragLift);
+    // Independent staggered floating modulation for front cover vs back cover — strictly scaled by floatAmt
+    const frontWave = floatAmt * (0.044 * Math.sin(t * 1.38) + 0.016 * Math.sin(t * 2.7 + 1.1) + this.spinLag * 0.11);
+    const backWave = floatAmt * (0.042 * Math.sin(t * 1.2 + 2.15) + 0.015 * Math.cos(t * 2.35) - this.spinLag * 0.09);
 
-    // Independent staggered floating modulation for front cover vs back cover
-    const frontWave = floatAmt * (0.052 * Math.sin(t * 1.42) + 0.02 * Math.sin(t * 2.85 + 1.1)) + this.spinLag * 0.16;
-    const backWave = floatAmt * (0.05 * Math.sin(t * 1.24 + 2.15) + 0.018 * Math.cos(t * 2.45)) - this.spinLag * 0.12;
-
-    const frontOpen = clamp(eased * MAX_SPREAD * 0.52 + crack * 0.6 + frontWave, 0, 82 * DEG);
-    const backOpen = clamp(eased * MAX_SPREAD * 0.48 + crack * 0.4 + backWave, 0, 78 * DEG);
-    const totalOpen = clamp(frontOpen + backOpen, 0, 160 * DEG);
+    const frontOpen = clamp(eased * MAX_SPREAD * 0.52 + frontWave, 0.008, 82 * DEG);
+    const backOpen = clamp(eased * MAX_SPREAD * 0.48 + backWave, 0.008, 78 * DEG);
+    const totalOpen = clamp(frontOpen + backOpen, 0.016, 160 * DEG);
 
     // Rotate the whole hinge frame by +backOpen so back cover swings backward while front cover swings forward!
     rig.hingePivot.rotation.y = backOpen;
     rig.frontBoardPivot.rotation.y = -totalOpen;
     rig.spine.update(Math.PI - totalOpen, clamp(totalOpen / Math.PI, 0, 1));
 
-    const parted = totalOpen > 0.028;
-    rig.closedBlock.visible = !parted;
-    rig.backHalfPivot.visible = parted;
-    rig.frontHalfPivot.visible = parted;
-    rig.leavesGroup.visible = parted;
-    if (rig.flagHolder) rig.flagHolder.visible = !parted;
+    rig.closedBlock.visible = false;
+    rig.backHalfPivot.visible = true;
+    rig.frontHalfPivot.visible = true;
+    if (rig.flagHolder) rig.flagHolder.visible = false;
 
-    if (!parted) return;
-
-    // Air-cushion gap between covers and their adjacent page stacks (both covers float freely!)
-    const gapB = clamp(backOpen * 0.24 + floatAmt * 0.032 * Math.sin(t * 1.65 + 0.9), 0, 0.24);
-    const gapF = clamp(frontOpen * 0.24 + floatAmt * 0.032 * Math.cos(t * 1.55 + 0.3), 0, 0.24);
+    // Gentle air-cushion gap between covers and their adjacent page stacks, bounded so covers never pass through stacks
+    const maxGap = Math.min(0.22, totalOpen * 0.16);
+    const gapB = clamp(backOpen * 0.2 + floatAmt * 0.024 * Math.sin(t * 1.6 + 0.9), 0, maxGap);
+    const gapF = clamp(frontOpen * 0.2 + floatAmt * 0.024 * Math.cos(t * 1.5 + 0.3), 0, maxGap);
     rig.backHalfPivot.rotation.y = -gapB;
     rig.frontHalfPivot.rotation.y = gapF;
 
     rig.backFaceMat.uniforms.fanOpen.value = open;
     rig.frontFaceMat.uniforms.fanOpen.value = open;
+    rig.outerFaceMat.uniforms.fanOpen.value = open;
     rig.backFaceMat.uniforms.dusk.value = dusk;
     rig.frontFaceMat.uniforms.dusk.value = dusk;
+    rig.outerFaceMat.uniforms.dusk.value = dusk;
 
-    // Angular sector occupied by the 14 floating curved leaves
-    const angMin = gapB + Math.min(0.05, totalOpen * 0.08);
-    const angMax = Math.max(angMin + 0.02, totalOpen - gapF - Math.min(0.05, totalOpen * 0.08));
+    // Interior floating leaves only fan out once there is real angular breathing room between the two stacks
+    const edgePad = Math.min(0.055, totalOpen * 0.07);
+    const angMin = gapB + edgePad;
+    const angMax = totalOpen - gapF - edgePad;
     const span = angMax - angMin;
+    rig.leavesGroup.visible = span > 0.04;
+    if (!rig.leavesGroup.visible) return;
+
+    const slot = span / (LEAF_COUNT + 1); // exact angular corridor per leaf
+    const maxWaveAngle = slot * 0.36; // guaranteed collision-free: no leaf can ever cross a neighbor!
+    const roomScale = clamp(span / 1.35, 0, 1); // scales curvature cleanly with actual opening width
+
     const cols = SEG_U + 1;
     const rows = SEG_V + 1;
-    const Wp = d.Wp - 0.02;
-    const Hp = d.Hp - 0.02;
+    const Wp = d.Wp - 0.14; // recessed cleanly inside the rounded block edges
+    const Hp = d.Hp - 0.08;
 
     for (let idx = 0; idx < LEAF_COUNT; idx++) {
       const leaf = rig.leaves[idx];
       const u = (idx + 0.5) / LEAF_COUNT; // 0 = near back stack … 1 = near front stack
-      // Slightly airier spacing near the middle of the floating fan
-      const uFan = lerp(u, 0.5 - 0.5 * Math.cos(u * Math.PI), 0.22);
+      const uFan = lerp(u, 0.5 - 0.5 * Math.cos(u * Math.PI), 0.18);
       const midWeight = Math.sin(u * Math.PI); // strongest float wave on central leaves
 
-      // Travelling harmonic wave across all 14 leaves + angular spin lag
-      const wave =
-        floatAmt * (0.068 * Math.sin(t * 1.68 - idx * 0.52) + 0.026 * Math.sin(t * 3.15 + idx * 0.95)) * (0.45 + 0.55 * midWeight) +
-        this.spinLag * (0.22 * (0.35 + 0.65 * midWeight));
+      // Travelling harmonic wave + inertial spin lag, strictly bounded inside each leaf's angular corridor
+      const rawWave =
+        floatAmt * (0.65 * Math.sin(t * 1.6 - idx * 0.5) + 0.25 * Math.sin(t * 3.0 + idx * 0.9)) * (0.45 + 0.55 * midWeight) +
+        floatAmt * clamp(this.spinLag * 1.4, -0.75, 0.75) * (0.35 + 0.65 * midWeight);
+      const wave = clamp(rawWave, -1, 1) * maxWaveAngle;
 
-      const theta = clamp(angMin + span * uFan + wave, angMin * 0.6, Math.max(angMax, totalOpen - 0.02));
+      const theta = angMin + span * uFan + wave;
       const ct = Math.cos(theta);
       const st = Math.sin(theta);
 
-      // Root inside spine hollow (leaves sit flush between the front and back stacks at every angle)
-      const rOff = (u - 0.5) * d.tp * 0.32;
-      const rootX = -rOff * st - d.rd * 0.14 * (1 - open) * (1 - 4 * (u - 0.5) * (u - 0.5));
+      // Seated cleanly at the center seam between the 0..0.49 back stack and 0.51..1.00 front stack
+      const rOff = (u - 0.5) * d.tp * 0.03;
+      const rootX = -rOff * st - d.rd * (1 - 0.45 * roomScale);
       const rootZ = rOff * ct;
 
-      // Natural book arch bows away from center of the fan + gentle billowing corner wave
+      // Physically bounded curvature: proportional to available gap `roomScale` so leaves never clip neighbors or stacks
       const sideSign = (u - 0.5) * 2; // -1 back side … +1 front side
-      const archAmp = Wp * (0.048 * sideSign * floatAmt + 0.018 * Math.sin(t * 1.45 - idx * 0.6) * floatAmt);
-      const billowAmp = Wp * (0.032 * floatAmt * (0.5 + 0.5 * midWeight) + 0.045 * Math.abs(this.spinLag));
-      const wavePhase = t * 2.25 - idx * 0.68;
+      const maxOut = Math.min(Wp * 0.055, slot * Wp * 0.42);
+      const archAmp = maxOut * (0.52 * sideSign + 0.18 * Math.sin(t * 1.38 - idx * 0.55)) * roomScale;
+      const billowAmp = maxOut * (0.38 * (0.45 + 0.55 * midWeight) + 0.28 * Math.abs(this.spinLag) * floatAmt) * roomScale;
+      const lagAmp = maxOut * 0.35 * clamp(this.spinLag, -1, 1) * floatAmt * roomScale;
+      const wavePhase = t * 2.05 - idx * 0.62;
 
       const pos = leaf.geo.attributes.position.array;
       const nor = leaf.geo.attributes.normal.array;
@@ -848,10 +898,9 @@ export class Inspect {
         for (let i = 0; i < cols; i++) {
           const s = i / SEG_U;
           const arch = archAmp * Math.sin(Math.PI * Math.pow(s, 0.78));
-          const corner = Math.sin(wavePhase - s * 2.4 + vn * 1.1);
-          const lagBow = this.spinLag * Wp * 0.09 * s * s;
-          const out = arch + billowAmp * s * s * corner + lagBow;
-          const shrink = 1 - 0.14 * Math.min(0.35, (out / Wp) * (out / Wp));
+          const corner = Math.sin(wavePhase - s * 2.2 + vn * 1.05);
+          const out = arch + billowAmp * s * s * corner + lagAmp * s * s;
+          const shrink = 1 - 0.14 * Math.min(0.25, (out / Wp) * (out / Wp));
           const along = s * Wp * shrink;
 
           const o = (j * cols + i) * 3;
