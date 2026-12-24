@@ -17,13 +17,13 @@
 <link rel="stylesheet" href="css/app.css">
 <script type="importmap">{ "imports": { "three": "./vendor/three/three.module.min.js" } }</script>
 </head>
-<!-- .s: only on the shelf; .r: only while a book is open. Icons and names: ui.js -->
+<!-- .s: only on the shelf; .r: only while reading; .i: while inspecting in 3D. Icons and names: ui.js -->
 <body data-theme="light" data-mode="shelf">
 <canvas id="stage" aria-label="Bookshelf"></canvas>
 
 <header id="bar">
   <div class="cap">
-    <button type="button" class="ib r" id="rb-close" data-i="left" data-n="Back to the shelf"></button>
+    <button type="button" class="ib r i" id="rb-close" data-i="left" data-n="Back to the shelf"></button>
     <button type="button" class="ib" id="now-btn" data-i="index" data-n="All books"></button>
     <button type="button" class="ib" id="find-btn" data-i="loupe" data-n="Search"></button>
     <button type="button" class="ib s" id="sort-btn" data-i="arrange" data-n="Arrange the shelf" aria-haspopup="true" aria-expanded="false"></button>
@@ -72,6 +72,14 @@
   </div>
 </nav>
 <button type="button" id="tray-mini" aria-label="Tools"></button>
+
+<nav id="inspect-tray" aria-label="3D book controls" hidden>
+  <button type="button" class="ib toggle" id="ib-float" data-i="float" data-n="Float covers and pages" aria-pressed="false"></button>
+  <div class="ib-scrub"><input type="range" id="ib-open" min="0" max="100" value="0" aria-label="Open covers and floating pages"></div>
+  <button type="button" class="ib" id="ib-view" data-i="orbit" data-n="Turn angle"></button>
+  <button type="button" class="ib" id="ib-mag" data-i="glass" data-n="Reading glass" aria-pressed="false"></button>
+  <button type="button" class="ib-read" id="ib-read"><span data-i="open"></span><span>Open book</span></button>
+</nav>
 
 <div class="pop menu" id="add-menu" role="menu" hidden>
   <button type="button" role="menuitem" id="add-files"><span data-i="file"></span>Files</button>

@@ -35,8 +35,9 @@ export class UI {
 
   bind() {
     const r = () => this.app.reader;
+    const ins = () => this.app.inspect;
     const on = (id, fn) => $(id).addEventListener('click', fn);
-    on('rb-close', () => r().close());
+    on('rb-close', () => (this.inspecting ? ins().exit() : r().close()));
     on('rb-prev', () => r().prev());
     on('rb-next', () => r().next());
     on('rb-bookmark', () => r().toggleBookmark());
@@ -45,8 +46,19 @@ export class UI {
     on('rb-redo', () => r().undo(true));
     on('rb-mag', () => this.app.toggleMagnifier());
     on('rb-pages', () => this.toggleGoto());
+    on('ib-float', () => ins().toggleFloat());
+    on('ib-view', () => ins().cycleView());
+    on('ib-mag', () => this.app.toggleMagnifier());
+    on('ib-read', () => ins().openToRead());
+    const ibOpen = $('ib-open');
+    ibOpen.addEventListener('input', () => {
+      fill(ibOpen);
+      ins().setOpenTarget(+ibOpen.value / 100);
+    });
+    ibOpen.addEventListener('keydown', (e) => e.key !== 'Escape' && e.stopPropagation());
     on('bar-name', () => {
       if (this.app.reader.isOpen) this.openBook();
+      else if (this.inspecting) this.openDetails(this.app.currentMeta());
       else this.openShelfPanel(this.app.shelf.rows[this.app.shelf.r]);
     });
     on('flag-tip', () => this.flagTipGo && this.flagTipGo());
@@ -101,6 +113,10 @@ export class UI {
 
   get reading() {
     return this.body.dataset.mode === 'reading';
+  }
+
+  get inspecting() {
+    return this.body.dataset.mode === 'inspect';
   }
 
   // ------------------------------------------------------------------ what opens from a button
@@ -164,12 +180,12 @@ export class UI {
   }
 
   syncName() {
-    const m = this.reading && this.app.reader.meta;
-    const name = m ? m.title : this.reading ? '' : this.shelfName;
+    const m = this.reading ? this.app.reader.meta : this.inspecting ? this.app.inspect.meta : null;
+    const name = m ? m.title : this.reading || this.inspecting ? '' : this.shelfName;
     $('bar-name').textContent = name || '';
     $('bar-name').hidden = !name;
     this.syncFinder();
-    $('type-btn').hidden = !(m && m.text);
+    $('type-btn').hidden = !(this.reading && m && m.text);
     nameIt($('now-btn'), this.reading ? 'Contents and notes' : 'All books');
     nameIt($('find-btn'), this.reading ? 'Search in this book' : 'Search your books');
   }
@@ -193,8 +209,35 @@ export class UI {
     if (!on) delete this.body.dataset.tool;
     this.closePopovers();
     $('tray').hidden = !on;
+    $('inspect-tray').hidden = true;
     this.syncName();
     this.pokeChrome();
+  }
+
+  setInspect(on) {
+    this.body.dataset.mode = on ? 'inspect' : 'shelf';
+    delete this.body.dataset.tool;
+    this.closePopovers();
+    $('tray').hidden = true;
+    $('inspect-tray').hidden = !on;
+    clearTimeout(this.chromeT);
+    this.setChrome(true);
+    this.syncName();
+  }
+
+  syncInspect(open) {
+    const pct = Math.round(clamp(open, 0, 1) * 100);
+    const r = $('ib-open');
+    if (r) {
+      r.value = pct;
+      fill(r);
+    }
+    const f = $('ib-float');
+    if (f) {
+      const floating = open > 0.25;
+      f.setAttribute('aria-pressed', String(floating));
+      nameIt(f, floating ? 'Close covers and pages' : 'Float covers and pages');
+    }
   }
 
   setChrome(shown) {
@@ -270,6 +313,8 @@ export class UI {
 
   setMagnifier(on) {
     $('rb-mag').setAttribute('aria-pressed', String(on));
+    const im = $('ib-mag');
+    if (im) im.setAttribute('aria-pressed', String(on));
   }
 
   toggleGoto(force) {

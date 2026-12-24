@@ -127,7 +127,7 @@ const BLOCK_X = [0, 0.06, 0.13, 0.21, 0.34]; // cm from the back: points along a
  * toward the spine by the round at its depth, so the back bulges and the fore-edge is hollow; and backed: its
  * shoulders are rounded off under the joints.
  */
-function blockGeometry(d) {
+export function blockGeometry(d) {
   const { tp, rd, Wp, Hp } = d;
   const xs = [...BLOCK_X, Wp];
   const lines = d.leaves / 128; // (the edges' picture: 128 leaves high, 12 cm wide)

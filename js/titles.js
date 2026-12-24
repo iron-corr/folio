@@ -248,7 +248,7 @@ export class Titles {
   /** Follow the shelf (p: where it stands, in books). True while there is something to draw. */
   update(dt, p) {
     const { app, list, look } = this;
-    const reading = app.reader.isOpen && app.reader.phase !== 'closing';
+    const reading = (app.reader.isOpen && app.reader.phase !== 'closing') || !!(app.inspect && app.inspect.active && app.inspect.phase !== 'exiting');
     let busy = false;
     const was = this.away;
     if (this.away !== (reading ? 1 : 0)) {

@@ -124,7 +124,7 @@ export class Reader {
 
   // =============================================================== open / close
   /** `at`: open at this page instead of where you left off (a flag, the contents); your place is kept. */
-  async open(entry, { at = null } = {}) {
+  async open(entry, { at = null, fromPose = null, fromOpen = 0 } = {}) {
     if (this.active) return;
     const app = this.app;
     this.entry = entry;
@@ -133,6 +133,8 @@ export class Reader {
     this.active = true;
     this.phase = 'opening';
     this.tl = 0;
+    this.fromStart = fromPose ? { pos: fromPose.pos.clone(), quat: fromPose.quat.clone(), scale: fromPose.scale } : null;
+    this.fromOpen = fromPose ? clamp(fromOpen, 0, 0.85) : 0;
     const saved = clamp(this.meta.spread || 0, 0, d.leaves);
     this.sTarget = at != null ? clamp(this.spreadWith(at), 0, d.leaves) : saved;
     const { near } = this.meta; // (closed while close to a page: the spot of it)
@@ -175,7 +177,7 @@ export class Reader {
     this.rigNow();
     book.relight(true);
     this.lightStale = false;
-    this.openness = 0;
+    this.openness = this.fromOpen;
     this.layStacks();
     book.lightPages();
     this.openText();
@@ -188,8 +190,11 @@ export class Reader {
     this.placeholder = canvasTexture(standInPage(d.Wp / d.Hp, { tone: gilt ? '#212b52' : this.meta.pageTone, lines: !gilt }), { aniso: app.maxAniso });
     this.blankPaper = canvasTexture(standInPage(d.Wp / d.Hp, { lines: false, tone: gilt ? '#212b52' : this.meta.pageTone }), { aniso: 1 });
 
-    this.shelfPose(this.poses.out);
-    this.applyPose(this.poses.out);
+    if (this.fromStart) this.applyPose(this.fromStart);
+    else {
+      this.shelfPose(this.poses.out);
+      this.applyPose(this.poses.out);
+    }
     this.root.visible = true;
     app.shelf.hiddenEntry = entry;
     app.shelf.openGapWidth = this.computeGapWidth();
@@ -416,16 +421,26 @@ export class Reader {
     if (this.phase === 'opening') {
       busy = true;
       const tl = this.tl;
-      this.shelfPose(P.a);
-      this.liftPose(P.b);
-      this.readPose(P.c);
-      blendPose(P.out, P.a, P.b, seg(tl, 0, OPEN.lift, easeOutCubic));
-      const way = seg(tl, OPEN.travelAt, OPEN.travel, easeInOutCubic);
-      blendPose(P.out, P.out, P.c, way);
-      this.applyPose(P.out);
-      open = seg(tl, OPEN.coverAt, OPEN.cover, easeInOutSine);
-      this.app.shelf.openGap = seg(tl, OPEN.gapAt, OPEN.gap, easeInOutCubic);
-      this.app.stage.strength = 1 - way; // (off the shelf: it's the table under it now, openbook.js)
+      if (this.fromStart) {
+        this.readPose(P.c);
+        const way = seg(tl, 0, 0.82, easeInOutCubic);
+        blendPose(P.out, this.fromStart, P.c, way);
+        this.applyPose(P.out);
+        open = lerp(this.fromOpen, 1, seg(tl, 0.04, 0.78, easeInOutSine));
+        this.app.shelf.openGap = 1;
+        this.app.stage.strength = 0;
+      } else {
+        this.shelfPose(P.a);
+        this.liftPose(P.b);
+        this.readPose(P.c);
+        blendPose(P.out, P.a, P.b, seg(tl, 0, OPEN.lift, easeOutCubic));
+        const way = seg(tl, OPEN.travelAt, OPEN.travel, easeInOutCubic);
+        blendPose(P.out, P.out, P.c, way);
+        this.applyPose(P.out);
+        open = seg(tl, OPEN.coverAt, OPEN.cover, easeInOutSine);
+        this.app.shelf.openGap = seg(tl, OPEN.gapAt, OPEN.gap, easeInOutCubic);
+        this.app.stage.strength = 1 - way; // (off the shelf: it's the table under it now, openbook.js)
+      }
     } else if (this.phase === 'closing') {
       busy = true;
       const tl = this.tl;
@@ -500,6 +515,8 @@ export class Reader {
   /** The covers are down: you can read, and the last few leaves fall over to your place. */
   opened() {
     this.phase = 'reading';
+    this.fromStart = null;
+    this.fromOpen = 0;
     this.showShelf(false); // read alone: nothing else to draw
     this.app.stage.strength = 0;
     this.app.ui.pokeChrome();

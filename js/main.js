@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { Shelf, SHELF_Z } from './shelf.js';
 import { Reader } from './reader.js';
+import { Inspect } from './inspect.js';
 import { Lighting } from './lighting.js';
 import { Palette, WALLS } from './palette.js';
 import { Stage } from './stage.js';
@@ -128,6 +129,7 @@ class App {
     this.ui = new UI(this);
     this.shelf = new Shelf(this);
     this.reader = new Reader(this);
+    this.inspect = new Inspect(this);
     this.lighting = new Lighting(this);
     this.magnifier = new Loupe();
     this.shelf.onSelect = (e) => this.onSelect(e);
@@ -227,6 +229,7 @@ class App {
     this.magnifier && this.magnifier.setSize(w, h, this.renderer.getPixelRatio(), this.renderer.capabilities.maxTextureSize);
     this.titles.layout();
     if (this.reader) this.reader.resize();
+    if (this.inspect) this.inspect.resize();
     if (this.ui) this.ui.placePop();
     this.invalidate();
   }
@@ -521,6 +524,10 @@ class App {
     if (settings) meta.paper = { ...settings };
     else delete meta.paper;
     if (this.reader.isOpen && this.reader.meta === meta) this.reader.applyPaper(!final);
+    if (this.inspect.active && this.inspect.meta === meta) {
+      this.shelf.syncPaper(this.inspect.entry);
+      this.inspect.refreshAppearance();
+    }
     if (!final) return;
     store.putBook(meta).catch(() => {});
     this.repaper();
@@ -530,6 +537,10 @@ class App {
   setLibraryPaper(settings, { final = true } = {}) {
     this.libraryPaper = { ...settings };
     if (this.reader.isOpen && !this.reader.meta.paper) this.reader.applyPaper(!final);
+    if (this.inspect.active && !this.inspect.meta.paper) {
+      this.shelf.syncPaper(this.inspect.entry);
+      this.inspect.refreshAppearance();
+    }
     if (!final) return;
     saveLibraryPaper(this.libraryPaper);
     this.repaper();
@@ -540,6 +551,7 @@ class App {
     saveLivingWear(this.livingWear);
     if (this.reader.isOpen) this.reader.applyPaper();
     this.repaper();
+    if (this.inspect.active) this.inspect.refreshAppearance();
   }
 
   setStrongThrough(on) {
@@ -734,7 +746,7 @@ class App {
 
   /** Re-stand the books after a change, keeping the face-out book (or `selectId`). */
   relayout(selectId = null, toNewShelf = false) {
-    if (this.reader.isOpen) {
+    if (this.reader.isOpen || this.inspect.active) {
       this.libraryDirty = true;
       return;
     }
@@ -755,6 +767,7 @@ class App {
 
   currentMeta() {
     if (this.reader.isOpen) return this.reader.meta;
+    if (this.inspect.active) return this.inspect.meta;
     const e = this.shelf.entries[this.shelf.selected];
     return e ? e.meta : null;
   }
@@ -781,32 +794,50 @@ class App {
     this.theme = theme;
     setPref('theme', theme);
     const e = this.shelf.entries[this.shelf.selected];
-    this.setTheme(this.reader.isOpen ? this.reader.entry.look : e && e.look);
+    const look = this.reader.isOpen ? this.reader.entry.look : this.inspect.active ? this.inspect.entry.look : e && e.look;
+    this.setTheme(look);
     this.shelf.setPlank(this.plank, this.theme === 'dark');
   }
 
   selectBook(id) {
     if (this.reader.isOpen) return;
+    if (this.inspect.active) {
+      if (this.inspect.meta && this.inspect.meta.id === id) return;
+      this.inspect.exit({ thenSelect: id });
+      return;
+    }
     this.shelf.selectById(id);
   }
 
-  openSelected() {
+  openSelected({ inspect = true } = {}) {
     if (this.reader.isOpen || !this.shelf.entries.length) return;
+    if (this.inspect.active) {
+      this.inspect.openToRead();
+      return;
+    }
     const e = this.shelf.entries[this.shelf.selected];
     if (!e) return;
     this.ui.closePanel();
     if (Math.abs(this.shelf.p - this.shelf.selected) > 0.02 || Math.abs(e.yaw) > 0.05) {
       // let the book finish turning face-out first
-      this.pending = { id: e.meta.id };
+      this.pending = { id: e.meta.id, inspect };
       this.shelf.select(this.shelf.selected);
       return;
     }
-    this.reader.open(e);
+    if (inspect) this.inspect.enter(e);
+    else this.reader.open(e);
   }
 
   openBookById(id, page) {
     const meta = this.metas.find((m) => m.id === id);
     if (!meta) return;
+    if (this.inspect.active) {
+      if (this.inspect.meta && this.inspect.meta.id === id) {
+        this.inspect.openToRead({ at: page || null });
+        return;
+      }
+      this.inspect.exitImmediate();
+    }
     if (this.reader.isOpen) {
       if (this.reader.meta.id === id) {
         if (page) this.reader.goToPage(page);
@@ -854,6 +885,10 @@ class App {
     if (retexture) {
       this.shelf.refreshEntry(meta);
       this.titles.set(this.shelf.entries.map((e) => e.meta));
+      if (this.inspect.active && this.inspect.meta && this.inspect.meta.id === meta.id) {
+        this.ui.syncName();
+        this.inspect.refreshAppearance();
+      }
     }
     this.invalidate();
   }
@@ -899,10 +934,12 @@ class App {
       }
       await store.putBook(meta);
     }
+    if (this.inspect.active) this.inspect.refreshAppearance();
     this.invalidate();
   }
 
   async removeBook(meta) {
+    if (this.inspect.active && this.inspect.meta && this.inspect.meta.id === meta.id) this.inspect.exitImmediate();
     if (this.reader.isOpen && this.reader.meta.id === meta.id) {
       this.pending = { remove: meta };
       this.reader.close();
@@ -919,6 +956,7 @@ class App {
   async removeBooks(metas) {
     if (!metas.length) return;
     const ids = new Set(metas.map((m) => m.id));
+    if (this.inspect.active && this.inspect.meta && ids.has(this.inspect.meta.id)) this.inspect.exitImmediate();
     if (this.reader.isOpen && ids.has(this.reader.meta.id)) {
       this.pending = { removeMany: metas };
       this.reader.close();
@@ -1198,7 +1236,7 @@ class App {
     this.magnifier.enabled = !this.magnifier.enabled;
     if (this.magnifier.enabled) this.magnifier.point(this.width / 2, this.height / 2, true);
     this.ui.setMagnifier(this.magnifier.enabled);
-    this.reader.onZoomSettled(); // (finer pages for it to look at)
+    if (this.reader.isOpen) this.reader.onZoomSettled(); // (finer pages for it to look at)
     this.invalidate();
   }
 
@@ -1309,8 +1347,9 @@ class App {
       // two fingers move and zoom the page, glass or not
       const l = this.lens;
       this.lens = null;
-      this.reader.pointerDown({ pointerId: l.id, pointerType: 'touch', clientX: l.x, clientY: l.y, timeStamp: e.timeStamp });
-    } else if (this.magnifier.enabled && this.reader.isOpen && e.pointerType === 'touch' && !this.reader.tool && !this.reader.pointers.size) {
+      if (this.reader.isOpen) this.reader.pointerDown({ pointerId: l.id, pointerType: 'touch', clientX: l.x, clientY: l.y, timeStamp: e.timeStamp });
+      else if (this.inspect.active) this.inspect.pointerDown({ pointerId: l.id, pointerType: 'touch', clientX: l.x, clientY: l.y, timeStamp: e.timeStamp });
+    } else if (this.magnifier.enabled && (this.reader.isOpen || this.inspect.active) && e.pointerType === 'touch' && (!this.reader.isOpen || (!this.reader.tool && !this.reader.pointers.size)) && (!this.inspect.active || !this.inspect.pointers.size)) {
       // take hold of it where the finger is; anywhere else, it comes to the finger
       const m = this.magnifier;
       const on = m.holds(e.clientX, e.clientY);
@@ -1324,12 +1363,16 @@ class App {
       if (beside && this.reader.gesture) this.reader.gesture.quiet = true;
       return;
     }
+    if (this.inspect.active) {
+      this.inspect.pointerDown(e);
+      return;
+    }
     const sp = { id: e.pointerId, x0: e.clientX, y0: e.clientY, t0: performance.now(), moved: false, lx: e.clientX, ly: e.clientY, lt: performance.now(), vx: 0, vy: 0, type: e.pointerType, axis: null, lift: false };
     this.shelfPointer = sp;
     // press and hold a book to lift it and carry it to a new place
     clearTimeout(this.liftTimer);
     this.liftTimer = setTimeout(() => {
-      if (this.shelfPointer !== sp || sp.moved || this.reader.isOpen) return;
+      if (this.shelfPointer !== sp || sp.moved || this.reader.isOpen || this.inspect.active) return;
       const hit = this.shelf.pick(this.ndc(sp.x0, sp.y0));
       if (!hit || !hit.entry || hit.entry.row !== this.shelf.r) return;
       if (this.shelf.liftStart(hit.entry, sp.x0)) {
@@ -1349,7 +1392,7 @@ class App {
         else this.ui.pokeChrome();
       }
     }
-    if (this.magnifier.enabled && this.reader.isOpen) {
+    if (this.magnifier.enabled && (this.reader.isOpen || this.inspect.active)) {
       if (this.lens && this.lens.id === e.pointerId) {
         this.magnifier.point(e.clientX + this.lens.dx, e.clientY + this.lens.dy);
         this.lens.x = e.clientX;
@@ -1364,6 +1407,10 @@ class App {
     }
     if (this.reader.isOpen) {
       this.reader.pointerMove(e);
+      return;
+    }
+    if (this.inspect.active) {
+      this.inspect.pointerMove(e);
       return;
     }
     const sp = this.shelfPointer;
@@ -1408,6 +1455,10 @@ class App {
       this.reader.pointerUp(e);
       return;
     }
+    if (this.inspect.active) {
+      this.inspect.pointerUp(e);
+      return;
+    }
     const sp = this.shelfPointer;
     if (!sp || sp.id !== e.pointerId) return;
     this.shelfPointer = null;
@@ -1423,7 +1474,7 @@ class App {
       return;
     }
     if (e.type === 'pointercancel') return;
-    // tap / click on the shelf: the face-out book opens; a spine is brought forward first; a section's label
+    // tap / click on the shelf: the face-out book lifts into 3D inspection; a spine is brought forward first; a section's label
     // brings that section; a shelf's name plate opens the shelf's settings
     // a flag on the face-out book: the first tap raises it, a second opens the book there
     const fh = this.shelf.pickFlag(e.clientX, e.clientY);
@@ -1487,6 +1538,10 @@ class App {
       this.reader.wheel(e);
       return;
     }
+    if (this.inspect.active) {
+      this.inspect.wheel(e);
+      return;
+    }
     // in the bookcase, a vertical wheel moves between shelves (one shelf per gesture)
     if (this.shelf.mode === 'case' && Math.abs(e.deltaY) > Math.abs(e.deltaX) * 1.5) {
       const now = performance.now();
@@ -1524,6 +1579,15 @@ class App {
         return;
       }
       if (this.reader.key(e)) e.preventDefault();
+      return;
+    }
+    if (this.inspect.active) {
+      if (plain && e.key === 'm') {
+        this.toggleMagnifier();
+        e.preventDefault();
+        return;
+      }
+      if (this.inspect.key(e)) e.preventDefault();
       return;
     }
     switch (e.key) {
@@ -1579,6 +1643,7 @@ class App {
       const dt = sec / n;
       this.clock += dt;
       this.shelf.update(dt);
+      this.inspect.update(dt);
       this.reader.update(dt, this.clock);
       this.lighting.update(dt);
       this.palette.update(dt, this.lighting.evening);
@@ -1602,6 +1667,7 @@ class App {
 
     let busy = false;
     if (this.shelf.update(dt)) busy = true;
+    if (this.inspect.update(dt)) busy = true;
     if (this.reader.update(dt, this.clock)) busy = true;
     if (this.magnifier.enabled && this.magnifier.update(dt)) busy = true;
     const lightFps = this.lighting.update(dt);
@@ -1612,12 +1678,14 @@ class App {
     }
 
     // pending open once the shelf has settled
-    if (this.pending && this.pending.id && !this.pending.page && !this.reader.isOpen) {
+    if (this.pending && this.pending.id && !this.pending.page && !this.reader.isOpen && !this.inspect.active) {
       const e = this.shelf.entries[this.shelf.selected];
       if (e && e.meta.id === this.pending.id && Math.abs(this.shelf.p - this.shelf.selected) < 0.02 && Math.abs(e.yaw) < 0.04) {
         const at = this.pending.at ?? null;
+        const goInspect = !!this.pending.inspect;
         this.pending = null;
-        this.reader.open(e, { at });
+        if (goInspect) this.inspect.enter(e);
+        else this.reader.open(e, { at });
       }
     }
 
@@ -1662,7 +1730,10 @@ class App {
     this.renderer.setClearColor(this.palette.bg, 1);
     this.renderer.render(this.scene, cam);
     this.renderer.setClearColor(0x000000, 0);
-    if (this.magnifier.enabled && this.reader.isOpen) this.magnifier.render(this.renderer, this.scene, cam, this.stage.uniforms.under.value, this.reader.model.group.position.z);
+    if (this.magnifier.enabled && (this.reader.isOpen || this.inspect.active)) {
+      const z = this.reader.isOpen ? this.reader.model.group.position.z : this.inspect.root.position.z;
+      this.magnifier.render(this.renderer, this.scene, cam, this.stage.uniforms.under.value, z);
+    }
   }
 }
 
